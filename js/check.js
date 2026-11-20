@@ -1,0 +1,280 @@
+// หน้าเช็คชื่อ: เลือกชั้น/ห้อง → ติ๊กคนมาสาย → บันทึก
+App.check = (function () {
+  const { h, clear, toast, store } = App.util;
+  const root = () => document.getElementById('view-check');
+  const QUICK_REASONS = ['ตื่นสาย', 'รถเสีย', 'ฝนตก', 'ธุระที่บ้าน', 'ป่วย'];
+  const CHECKER_KEY = 'late_checker_name';
+
+  let day = null;            // { date, late: [], checks: [] } ของวันนี้
+  let pickLevel = 1;         // ชั้นที่เลือกอยู่ในหน้าเลือกห้อง
+  let edit = null;           // ห้องที่กำลังเช็ค (null = อยู่หน้าเลือกห้อง)
+
+  // ---------- ข้อมูลของวันนี้ ----------
+  async function loadDay() {
+    const date = App.util.today();
+    const data = await App.api.day(date);
+    day = { date, late: data.late || [], checks: data.checks || [] };
+  }
+  const checkOf = (level, room) => day.checks.find((c) => c.level === level && c.room === room);
+  const lateIn = (level, room) => day.late.filter((l) => l.level === level && l.room === room);
+
+  // ---------- เข้า/ออกหน้า ----------
+  async function mount() {
+    if (edit) return;                       // กลับมาที่แท็บนี้ระหว่างเช็คอยู่ ไม่รีเซ็ต
+    const el = clear(root());
+    el.append(h('p', { class: 'muted pad' }, 'กำลังโหลด…'));
+    try {
+      await loadDay();
+      renderPicker();
+    } catch (e) {
+      renderError(e.message, mount);
+    }
+  }
+
+  function renderError(msg, retry) {
+    const el = clear(root());
+    el.append(h('div', { class: 'notice error' },
+      h('p', null, msg),
+      h('button', { type: 'button', class: 'btn', onclick: retry }, 'ลองอีกครั้ง')));
+  }
+
+  // ---------- หน้าเลือกห้อง ----------
+  function checkerField(id) {
+    return h('label', { class: 'field checker' },
+      h('span', null, 'ชื่อผู้เช็ค'),
+      h('input', {
+        id, type: 'text', value: store.get(CHECKER_KEY) || '', autocomplete: 'name',
+        placeholder: 'พิมพ์ชื่อของคุณ', maxlength: '60',
+        oninput: (e) => {
+          store.set(CHECKER_KEY, e.target.value);
+          document.querySelectorAll('.checker input').forEach((i) => { if (i !== e.target) i.value = e.target.value; });
+        }
+      }));
+  }
+
+  function renderPicker() {
+    const el = clear(root());
+    const doneCount = day.checks.length;
+    el.append(
+      h('div', { class: 'pad' },
+        h('p', { class: 'today' }, App.util.fmtLong(day.date)),
+        h('p', { class: 'muted' }, `เช็คแล้ว ${doneCount} จาก 72 ห้อง`),
+        checkerField('checker-picker')),
+      levelTabs(),
+      roomGrid()
+    );
+  }
+
+  function levelTabs() {
+    const wrap = h('div', { class: 'levels', role: 'tablist', 'aria-label': 'ระดับชั้น' });
+    for (let lv = 1; lv <= 6; lv++) {
+      const n = day.checks.filter((c) => c.level === lv).length;
+      wrap.append(h('button', {
+        type: 'button', role: 'tab', class: 'lv' + (lv === pickLevel ? ' on' : ''),
+        'aria-selected': lv === pickLevel ? 'true' : 'false',
+        onclick: () => { pickLevel = lv; renderPicker(); }
+      }, h('b', null, `ม.${lv}`), h('small', null, `${n}/12`)));
+    }
+    return wrap;
+  }
+
+  function roomGrid() {
+    const grid = h('div', { class: 'rooms' });
+    for (let room = 1; room <= 12; room++) {
+      const done = checkOf(pickLevel, room);
+      const n = lateIn(pickLevel, room).length;
+      const cls = 'room' + (done ? (n ? ' has-late' : ' done') : '');
+      const sub = !done ? 'ยังไม่เช็ค' : (n ? `สาย ${n} คน` : 'ไม่มีสาย');
+      const count = App.roster.get(pickLevel, room).length;
+      grid.append(h('button', {
+        type: 'button', class: cls, disabled: count === 0,
+        'aria-label': `ม.${pickLevel}/${room} ${sub}`,
+        onclick: () => openRoom(pickLevel, room)
+      }, h('b', null, `${pickLevel}/${room}`), h('small', null, count ? sub : 'ไม่มีรายชื่อ')));
+    }
+    return grid;
+  }
+
+  // ---------- หน้ารายชื่อห้อง ----------
+  async function openRoom(level, room) {
+    const grid = document.querySelector('.rooms');
+    if (grid) grid.classList.add('busy');
+    try {
+      await loadDay();                       // ดึงข้อมูลล่าสุด เผื่อมีคนอื่นเช็คห้องนี้ไปแล้ว
+    } catch (e) {
+      if (grid) grid.classList.remove('busy');
+      toast(e.message, 'error');
+      return;
+    }
+    const students = App.roster.get(level, room);
+    const items = new Map();
+    students.forEach((s) => items.set(s.sid, { late: false, time: '', reason: '' }));
+    lateIn(level, room).forEach((l) => {
+      if (items.has(l.sid)) items.set(l.sid, { late: true, time: l.time || '', reason: l.reason || '' });
+    });
+    edit = { level, room, date: day.date, students, items, info: checkOf(level, room), base: '' };
+    edit.base = serialize();
+    renderRoster();
+  }
+
+  function serialize() {
+    const out = [];
+    edit.students.forEach((s) => {
+      const it = edit.items.get(s.sid);
+      if (it.late) out.push([s.sid, it.time, it.reason.trim()]);
+    });
+    return JSON.stringify(out);
+  }
+  const isDirty = () => !!edit && serialize() !== edit.base;
+  const lateCount = () => [...edit.items.values()].filter((i) => i.late).length;
+
+  function renderRoster() {
+    const el = clear(root());
+    const { level, room, students, info } = edit;
+
+    const list = h('ul', { class: 'roster' });
+    students.forEach((s) => list.append(buildRow(s)));
+
+    const search = h('input', {
+      type: 'search', class: 'search', placeholder: 'ค้นหาชื่อหรือเลขที่', 'aria-label': 'ค้นหานักเรียน',
+      oninput: (e) => {
+        const q = e.target.value.trim();
+        list.querySelectorAll('.row').forEach((li) => {
+          const s = li.dataset.search;
+          li.hidden = q !== '' && !s.includes(q);
+        });
+      }
+    });
+
+    el.append(
+      h('div', { class: 'pad roster-head' },
+        h('button', { type: 'button', class: 'back', onclick: leaveRoom }, '‹ เปลี่ยนห้อง'),
+        h('h2', null, `ม.${level}/${room}`, h('span', { class: 'muted' }, ` ${students.length} คน`)),
+        info
+          ? h('p', { class: 'notice' }, `เช็คแล้วโดย ${info.checker} เวลา ${App.util.hmFromIso(info.savedAt) || '—'} น. แก้ไขได้ตลอดวันนี้`)
+          : h('p', { class: 'muted' }, 'แตะชื่อนักเรียนที่มาสาย เวลาและเหตุผลไม่ต้องกรอกก็ได้'),
+        checkerField('checker-roster'),
+        search),
+      list,
+      h('div', { class: 'savebar', id: 'savebar' })
+    );
+    updateBar();
+  }
+
+  function buildRow(s) {
+    const it = edit.items.get(s.sid);
+    const li = h('li', { class: 'row', dataset: { sid: s.sid, search: `${s.name} ${s.no}` } });
+
+    const main = h('button', {
+      type: 'button', class: 'row-main', role: 'checkbox', 'aria-checked': 'false',
+      onclick: () => toggle(s.sid, li)
+    },
+      h('span', { class: 'no' }, s.no),
+      h('span', { class: 'nm' }, h('span', { class: 'mark' }, s.name)),
+      h('span', { class: 'tag' }, ''));
+
+    const timeInput = h('input', {
+      type: 'time', value: it.time, 'aria-label': `เวลามาถึง ${s.name}`,
+      oninput: (e) => { it.time = e.target.value; updateBar(); }
+    });
+    const reasonInput = h('input', {
+      type: 'text', value: it.reason, maxlength: '200', placeholder: 'เหตุผล (ไม่บังคับ)',
+      'aria-label': `เหตุผลของ ${s.name}`,
+      oninput: (e) => { it.reason = e.target.value; updateBar(); }
+    });
+    const detail = h('div', { class: 'detail', hidden: true },
+      h('div', { class: 'detail-line' },
+        h('label', { class: 'field inline' }, h('span', null, 'เวลา'), timeInput),
+        h('button', {
+          type: 'button', class: 'btn small',
+          onclick: () => { it.time = App.util.nowHM(); timeInput.value = it.time; updateBar(); }
+        }, 'ตอนนี้')),
+      h('label', { class: 'field' }, h('span', null, 'เหตุผล'), reasonInput),
+      h('div', { class: 'chips' }, QUICK_REASONS.map((r) =>
+        h('button', {
+          type: 'button', class: 'chip',
+          onclick: () => { it.reason = r; reasonInput.value = r; updateBar(); }
+        }, r))));
+
+    li.append(main, detail);
+    paintRow(li, it);
+    return li;
+  }
+
+  function paintRow(li, it) {
+    li.classList.toggle('is-late', it.late);
+    const main = li.querySelector('.row-main');
+    main.setAttribute('aria-checked', it.late ? 'true' : 'false');
+    main.querySelector('.tag').textContent = it.late ? 'สาย' : '';
+    li.querySelector('.detail').hidden = !it.late;
+  }
+
+  function toggle(sid, li) {
+    const it = edit.items.get(sid);
+    it.late = !it.late;
+    if (!it.late) { it.time = ''; it.reason = ''; li.querySelectorAll('.detail input').forEach((i) => { i.value = ''; }); }
+    paintRow(li, it);
+    updateBar();
+  }
+
+  function updateBar() {
+    const bar = document.getElementById('savebar');
+    if (!bar || !edit) return;
+    const n = lateCount();
+    const dirty = isDirty();
+    const first = !edit.info;
+    let label;
+    if (dirty || first) label = n === 0 ? 'บันทึก: ไม่มีใครมาสาย' : `บันทึก (${n} คน)`;
+    else label = 'บันทึกแล้ว';
+    clear(bar).append(
+      h('span', { class: 'count' }, n === 0 ? 'ยังไม่มีใครมาสาย' : `สาย ${n} คน`),
+      h('button', {
+        type: 'button', class: 'btn primary', id: 'save-btn',
+        disabled: !(dirty || first), onclick: save
+      }, label));
+  }
+
+  async function save() {
+    const checker = (store.get(CHECKER_KEY) || '').trim();
+    if (!checker) {
+      toast('กรอกชื่อผู้เช็คก่อนบันทึก', 'error');
+      const input = document.getElementById('checker-roster');
+      if (input) { input.scrollIntoView({ block: 'center' }); input.focus(); }
+      return;
+    }
+    const btn = document.getElementById('save-btn');
+    btn.disabled = true; btn.textContent = 'กำลังบันทึก…';
+    const records = [];
+    edit.students.forEach((s) => {
+      const it = edit.items.get(s.sid);
+      if (it.late) records.push({ sid: s.sid, no: s.no, name: s.name, time: it.time, reason: it.reason.trim() });
+    });
+    try {
+      await App.api.save({ date: edit.date, level: edit.level, room: edit.room, checker, records });
+    } catch (e) {
+      toast(e.message, 'error');
+      updateBar();
+      return;
+    }
+    const { level, room } = edit;
+    const n = records.length;
+    edit = null;
+    toast(n ? `บันทึก ม.${level}/${room} แล้ว สาย ${n} คน` : `บันทึก ม.${level}/${room} แล้ว ไม่มีใครมาสาย`);
+    pickLevel = level;
+    try { await loadDay(); } catch (e) { /* ใช้ข้อมูลเดิมไปก่อน */ }
+    renderPicker();
+    window.scrollTo({ top: 0 });
+  }
+
+  function leaveRoom() {
+    if (isDirty() && !confirm('ยังไม่ได้บันทึก ต้องการออกจากห้องนี้ไหม?')) return;
+    edit = null;
+    mount();
+  }
+
+  window.addEventListener('beforeunload', (e) => {
+    if (isDirty()) { e.preventDefault(); e.returnValue = ''; }
+  });
+
+  return { mount };
+})();
