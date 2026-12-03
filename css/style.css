@@ -237,6 +237,44 @@ table.sum { width: 100%; border-collapse: collapse; background: var(--card); bor
 .rcard li .meta { grid-column: 2; color: var(--ink-2); font-size: .9rem; }
 .rcard li .btn { grid-column: 3; grid-row: 1 / span 2; }
 
+/* ---------- เพิ่ม/แก้ไขรายชื่อ ---------- */
+#view-add { max-width: 560px; margin: 0 auto; }
+#view-add h2, .modal h2 { font-size: 1.3rem; line-height: 1.4; }
+select {
+  font: inherit; color: inherit; min-height: 44px; width: 100%; padding: 0 10px;
+  border: 1.5px solid var(--line); border-radius: var(--r); background: #fff;
+}
+input[type=number] { font: inherit; min-height: 44px; width: 100%; padding: 0 12px; border: 1.5px solid var(--line); border-radius: var(--r); background: #fff; }
+.sform { display: grid; grid-template-columns: minmax(0, 1fr); }
+.grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 8px; }
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 8px; }
+.tick { display: flex; align-items: center; gap: 10px; min-height: 48px; margin-top: 8px; font-weight: 500; }
+.tick input { width: 22px; height: 22px; accent-color: var(--blue); }
+.actions { display: flex; gap: 8px; margin-top: 14px; }
+.actions .btn { flex: 1; min-height: 48px; }
+.modal {
+  width: min(94vw, 480px); max-height: 92vh; max-height: 92dvh; overflow-y: auto; padding: 18px 16px;
+  border: 0; border-radius: 14px; color: var(--ink); box-shadow: 0 20px 60px rgba(23, 32, 51, .3);
+}
+.modal::backdrop { background: rgba(23, 32, 51, .55); }
+.add-btn { display: block; width: 100%; margin-top: 12px; border-style: dashed; color: var(--blue); }
+.badge {
+  display: inline-block; margin-left: 8px; padding: 0 8px; border-radius: 999px; font-size: .72rem; font-weight: 500;
+  background: #E8EEF8; color: var(--blue-d); vertical-align: middle; white-space: nowrap;
+}
+.badge.warn { background: var(--hl); color: #3E2F00; }
+.added-list .rcard li:first-child { border-top: 0; }
+.rcard li .ops { grid-column: 3; grid-row: 1 / span 2; display: flex; gap: 6px; }
+.rcard li .ops .btn { grid-column: auto; grid-row: auto; }
+
+@media (max-width: 420px) {
+  .tabs .wrap { gap: 0; padding-left: 6px; padding-right: 6px; }
+  .tabs a { flex: 1; text-align: center; padding-left: 4px; padding-right: 4px; white-space: nowrap; }
+  .grid2 { grid-template-columns: minmax(0, 1fr); }
+  .added-list .rcard li { grid-template-columns: 2.2rem 1fr; }
+  .added-list .rcard li .ops { grid-column: 2; grid-row: auto; }
+}
+
 /* ---------- จอกว้าง ---------- */
 @media (min-width: 700px) {
   .rooms { grid-template-columns: repeat(4, 1fr); }
@@ -271,7 +309,7 @@ table.sum { width: 100%; border-collapse: collapse; background: var(--card); bor
   body { background: #fff; font-size: 12pt; }
   .top, .noprint, .toast, .mock, .savebar { display: none !important; }
   main.wrap { max-width: none; padding: 0; }
-  body[data-view="summary"] #view-check, body[data-view="summary"] #view-admin { display: none !important; }
+  body[data-view="summary"] #view-check, body[data-view="summary"] #view-add, body[data-view="summary"] #view-admin { display: none !important; }
   .print-head { display: block; margin-bottom: 10px; }
   .print-head h2 { font-size: 15pt; margin: 2px 0; }
   table.sum { border: 0; }

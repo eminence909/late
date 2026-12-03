@@ -20,7 +20,7 @@ App.check = (function () {
 
   // ---------- เข้า/ออกหน้า ----------
   async function mount() {
-    if (edit) return;                       // กลับมาที่แท็บนี้ระหว่างเช็คอยู่ ไม่รีเซ็ต
+    if (edit) { await refreshRoom(); return; }   // กลับมาระหว่างเช็คอยู่ เก็บที่ติ๊กไว้ และเติมรายชื่อใหม่
     const el = clear(root());
     el.append(h('p', { class: 'muted pad' }, 'กำลังโหลด…'));
     try {
@@ -84,7 +84,7 @@ App.check = (function () {
       const done = checkOf(pickLevel, room);
       const n = lateIn(pickLevel, room).length;
       const cls = 'room' + (done ? (n ? ' has-late' : ' done') : '');
-      const sub = !done ? 'ยังไม่เช็ค' : (n ? `สาย ${n} คน` : 'ไม่มีสาย');
+      const sub = !done ? (n ? `ยังไม่เช็ค · สาย ${n}` : 'ยังไม่เช็ค') : (n ? `สาย ${n} คน` : 'ไม่มีสาย');
       const count = App.roster.get(pickLevel, room).length;
       grid.append(h('button', {
         type: 'button', class: cls, disabled: count === 0,
@@ -106,27 +106,43 @@ App.check = (function () {
       toast(e.message, 'error');
       return;
     }
-    const students = App.roster.get(level, room);
-    const items = new Map();
-    students.forEach((s) => items.set(s.sid, { late: false, time: '', reason: '' }));
-    lateIn(level, room).forEach((l) => {
-      if (items.has(l.sid)) items.set(l.sid, { late: true, time: l.time || '', reason: l.reason || '' });
-    });
-    edit = { level, room, date: day.date, students, items, info: checkOf(level, room), base: '' };
-    edit.base = serialize();
+    edit = { level, room, date: day.date, students: [], items: new Map(), info: checkOf(level, room), query: '' };
+    syncStudents();
     renderRoster();
   }
 
-  function serialize() {
-    const out = [];
-    edit.students.forEach((s) => {
-      const it = edit.items.get(s.sid);
-      if (it.late) out.push([s.sid, it.time, it.reason.trim()]);
+  // รายชื่อที่แสดง = รายชื่อห้อง + คนที่มีบันทึกมาสายวันนี้แต่ถูกลบออกจากรายชื่อแล้ว (กันประวัติหายตอนบันทึกซ้ำ)
+  function syncStudents() {
+    const { level, room, items } = edit;
+    const rows = day.date === edit.date ? lateIn(level, room) : [];
+    const list = App.roster.get(level, room).slice();
+    const listed = new Set(list.map((s) => s.sid));
+    const everywhere = new Set(App.roster.all().map((s) => s.sid));
+    rows.forEach((r) => {
+      if (!listed.has(r.sid)) list.push({ level, room, no: r.no, sid: r.sid, name: r.name, removed: !everywhere.has(r.sid) });
     });
-    return JSON.stringify(out);
+    list.sort((a, b) => a.no - b.no);
+    list.forEach((s) => {
+      if (items.has(s.sid)) return;          // คนที่เห็นอยู่แล้ว คงสิ่งที่ติ๊กไว้
+      const row = rows.find((r) => r.sid === s.sid);
+      const it = row ? { late: true, time: row.time || '', reason: row.reason || '' } : { late: false, time: '', reason: '' };
+      it.saved = sig(it);
+      items.set(s.sid, it);
+    });
+    edit.students = list;
   }
-  const isDirty = () => !!edit && serialize() !== edit.base;
-  const lateCount = () => [...edit.items.values()].filter((i) => i.late).length;
+
+  async function refreshRoom() {
+    const current = edit;
+    try { await loadDay(); } catch (e) { return; }
+    if (edit !== current) return;
+    syncStudents();
+    renderRoster();
+  }
+
+  const sig = (it) => (it.late ? JSON.stringify([it.time, it.reason.trim()]) : '');
+  const isDirty = () => !!edit && edit.students.some((s) => sig(edit.items.get(s.sid)) !== edit.items.get(s.sid).saved);
+  const lateCount = () => edit.students.filter((s) => edit.items.get(s.sid).late).length;
 
   function renderRoster() {
     const el = clear(root());
@@ -135,27 +151,35 @@ App.check = (function () {
     const list = h('ul', { class: 'roster' });
     students.forEach((s) => list.append(buildRow(s)));
 
+    const noMatch = h('p', { class: 'empty', hidden: true }, 'ไม่พบชื่อนี้ในห้อง ถ้านักเรียนไม่มีในรายชื่อ ให้กดปุ่มเพิ่มด้านล่าง');
+    const filter = () => {
+      const q = edit.query.trim();
+      let shown = 0;
+      list.querySelectorAll('.row').forEach((li) => {
+        li.hidden = q !== '' && !li.dataset.search.includes(q);
+        if (!li.hidden) shown++;
+      });
+      noMatch.hidden = shown > 0 || q === '';
+    };
     const search = h('input', {
       type: 'search', class: 'search', placeholder: 'ค้นหาชื่อหรือเลขที่', 'aria-label': 'ค้นหานักเรียน',
-      oninput: (e) => {
-        const q = e.target.value.trim();
-        list.querySelectorAll('.row').forEach((li) => {
-          const s = li.dataset.search;
-          li.hidden = q !== '' && !s.includes(q);
-        });
-      }
+      value: edit.query,
+      oninput: (e) => { edit.query = e.target.value; filter(); }
     });
+    filter();
 
     el.append(
       h('div', { class: 'pad roster-head' },
         h('button', { type: 'button', class: 'back', onclick: leaveRoom }, '‹ เปลี่ยนห้อง'),
-        h('h2', null, `ม.${level}/${room}`, h('span', { class: 'muted' }, ` ${students.length} คน`)),
+        h('h2', null, `ม.${level}/${room}`, h('span', { class: 'muted' }, ` ${students.filter((s) => !s.removed).length} คน`)),
         info
           ? h('p', { class: 'notice' }, `เช็คแล้วโดย ${info.checker} เวลา ${App.util.hmFromIso(info.savedAt) || '—'} น. แก้ไขได้ตลอดวันนี้`)
           : h('p', { class: 'muted' }, 'แตะชื่อนักเรียนที่มาสาย เวลาและเหตุผลไม่ต้องกรอกก็ได้'),
         checkerField('checker-roster'),
         search),
       list,
+      noMatch,
+      h('button', { type: 'button', class: 'btn add-btn', onclick: addHere }, '+ เพิ่มนักเรียนที่ไม่มีชื่อ'),
       h('div', { class: 'savebar', id: 'savebar' })
     );
     updateBar();
@@ -170,7 +194,9 @@ App.check = (function () {
       onclick: () => toggle(s.sid, li)
     },
       h('span', { class: 'no' }, s.no),
-      h('span', { class: 'nm' }, h('span', { class: 'mark' }, s.name)),
+      h('span', { class: 'nm' }, h('span', { class: 'mark' }, s.name),
+        s.added ? h('small', { class: 'badge' }, 'เพิ่มเอง') : null,
+        s.removed ? h('small', { class: 'badge' }, 'ลบออกจากรายชื่อแล้ว') : null),
       h('span', { class: 'tag' }, ''));
 
     const timeInput = h('input', {
@@ -217,6 +243,28 @@ App.check = (function () {
     updateBar();
   }
 
+  // เพิ่มนักเรียนจากในห้อง: บันทึกทันที แล้วแสดงในรายชื่อโดยไม่ทิ้งสิ่งที่ติ๊กค้างไว้
+  function addHere() {
+    App.add.openDialog('เพิ่มนักเรียน', {
+      level: edit.level, room: edit.room,
+      onSaved: async (result) => {
+        const s = result.student;
+        const here = edit && s.level === edit.level && s.room === edit.room;
+        toast(`เพิ่ม ${s.name} ใน ม.${s.level}/${s.room} แล้ว` + (result.late ? ' (มาสาย)' : ''));
+        if (!here) return;
+        try { await loadDay(); } catch (e) {
+          // โหลดใหม่ไม่ได้: ใช้ผลที่เซิร์ฟเวอร์ตอบมา
+          if (result.late) day.late.push({ date: result.date, level: s.level, room: s.room, no: s.no, sid: s.sid, name: s.name, time: '', reason: '' });
+        }
+        edit.query = '';
+        syncStudents();
+        renderRoster();
+        const row = root().querySelector(`.row[data-sid="${s.sid}"]`);
+        if (row) row.scrollIntoView({ block: 'center' });
+      }
+    });
+  }
+
   function updateBar() {
     const bar = document.getElementById('savebar');
     if (!bar || !edit) return;
@@ -249,15 +297,17 @@ App.check = (function () {
       const it = edit.items.get(s.sid);
       if (it.late) records.push({ sid: s.sid, no: s.no, name: s.name, time: it.time, reason: it.reason.trim() });
     });
+    let result;
     try {
-      await App.api.save({ date: edit.date, level: edit.level, room: edit.room, checker, records });
+      const known = edit.students.map((s) => s.sid);
+      result = await App.api.save({ date: edit.date, level: edit.level, room: edit.room, checker, records, known });
     } catch (e) {
       toast(e.message, 'error');
       updateBar();
       return;
     }
     const { level, room } = edit;
-    const n = records.length;
+    const n = result && result.count != null ? result.count : records.length;
     edit = null;
     toast(n ? `บันทึก ม.${level}/${room} แล้ว สาย ${n} คน` : `บันทึก ม.${level}/${room} แล้ว ไม่มีใครมาสาย`);
     pickLevel = level;

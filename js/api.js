@@ -1,5 +1,6 @@
 // การเชื่อมต่อข้อมูล: โหมดจริง (Apps Script) และโหมดทดลอง (เก็บในเครื่อง)
-// ทั้งสองโหมดใช้คำสั่งและรูปแบบข้อมูลเดียวกัน: day, range, save, adminDelete, checkPin
+// ทั้งสองโหมดใช้คำสั่งและรูปแบบข้อมูลเดียวกัน: day, range, save, adminDelete, checkPin,
+// addStudent, updateStudent, deleteStudent
 App.api = (function () {
   const cfg = window.CONFIG || {};
   const isMock = !cfg.API_URL;
@@ -36,9 +37,17 @@ App.api = (function () {
   // ---------- โหมดทดลอง ----------
   const MOCK_KEY = 'late_mock_v1';
   function dbLoad() {
-    try { return JSON.parse(util.store.get(MOCK_KEY)) || { late: [], checks: [] }; }
-    catch (e) { return { late: [], checks: [] }; }
+    let db = null;
+    try { db = JSON.parse(util.store.get(MOCK_KEY)); } catch (e) { /* ข้อมูลเสีย เริ่มใหม่ */ }
+    return Object.assign({ late: [], checks: [], students: [] }, db);
   }
+  function needMockPin(pin) {
+    if (String(pin) !== String(cfg.MOCK_ADMIN_PIN)) throw new Error('รหัสแอดมินไม่ถูกต้อง');
+  }
+  const studentOf = (req) => ({
+    level: Number(req.level), room: Number(req.room), no: Number(req.no),
+    prefix: req.prefix, first: req.first, last: req.last, name: req.name
+  });
   function dbSave(db) { util.store.set(MOCK_KEY, JSON.stringify(db)); }
   const sameRoom = (r, date, level, room) => r.date === date && r.level === level && r.room === room;
 
@@ -48,7 +57,8 @@ App.api = (function () {
       case 'day':
         return {
           late: db.late.filter((r) => r.date === req.date),
-          checks: db.checks.filter((r) => r.date === req.date)
+          checks: db.checks.filter((r) => r.date === req.date),
+          students: db.students
         };
       case 'range':
         return { late: db.late.filter((r) => r.date >= req.from && r.date <= req.to) };
@@ -58,7 +68,11 @@ App.api = (function () {
         const checker = String(req.checker || '').trim();
         if (!checker) throw new Error('กรุณากรอกชื่อผู้เช็ค');
         const savedAt = new Date().toISOString().slice(0, 19);
-        db.late = db.late.filter((r) => !sameRoom(r, req.date, level, room));
+        // คนที่หน้าจอผู้เช็คไม่เห็น (เช่น เพิ่งถูกเพิ่มจากอีกที่) ต้องไม่ถูกลบ
+        const known = new Set(req.known || []);
+        const sent = new Set((req.records || []).map((r) => r.sid));
+        db.late = db.late.filter((r) => !sameRoom(r, req.date, level, room) || (!known.has(r.sid) && !sent.has(r.sid)));
+        const kept = db.late.filter((r) => sameRoom(r, req.date, level, room)).length;
         db.checks = db.checks.filter((r) => !sameRoom(r, req.date, level, room));
         const seen = new Set();
         (req.records || []).forEach((r) => {
@@ -72,7 +86,7 @@ App.api = (function () {
         });
         db.checks.push({ date: req.date, level, room, checker, savedAt: util.today() + 'T' + util.nowHM() + ':00' });
         dbSave(db);
-        return { savedAt, count: seen.size };
+        return { savedAt, count: seen.size + kept };
       }
       case 'adminDelete': {
         if (String(req.pin) !== String(cfg.MOCK_ADMIN_PIN)) throw new Error('รหัสแอดมินไม่ถูกต้อง');
@@ -80,6 +94,41 @@ App.api = (function () {
         db.late = db.late.filter((r) => !(r.date === req.date && r.sid === String(req.sid)));
         dbSave(db);
         return { deleted: before - db.late.length };
+      }
+      case 'addStudent': {
+        let student = db.students.find((a) => a.sid === req.sid);
+        const savedAt = util.today() + 'T' + util.nowHM() + ':00';
+        if (!student) {
+          student = Object.assign({ sid: req.sid, addedBy: req.checker, addedAt: savedAt }, studentOf(req));
+          db.students.push(student);
+        }
+        const date = util.today();
+        if (req.late && !db.late.some((r) => r.date === date && r.sid === req.sid)) {
+          db.late.push({
+            date, level: student.level, room: student.room, no: student.no, sid: student.sid, name: student.name,
+            time: '', reason: '', checker: req.checker, savedAt
+          });
+        }
+        dbSave(db);
+        return { student, late: !!req.late, date };
+      }
+      case 'updateStudent': {
+        needMockPin(req.pin);
+        const student = db.students.find((a) => a.sid === req.sid);
+        if (!student) throw new Error('ไม่พบนักเรียนคนนี้ (อาจถูกลบไปแล้ว)');
+        Object.assign(student, studentOf(req));
+        db.late.filter((r) => r.sid === req.sid).forEach((r) => {
+          Object.assign(r, { level: student.level, room: student.room, no: student.no, name: student.name });
+        });
+        dbSave(db);
+        return { student };
+      }
+      case 'deleteStudent': {
+        needMockPin(req.pin);
+        const before = db.students.length;
+        db.students = db.students.filter((a) => a.sid !== req.sid);
+        dbSave(db);
+        return { deleted: before - db.students.length };
       }
       case 'checkPin':
         return { valid: String(req.pin) === String(cfg.MOCK_ADMIN_PIN) };
@@ -98,7 +147,7 @@ App.api = (function () {
 
   // สร้างข้อมูลตัวอย่างย้อนหลัง 6 สัปดาห์ (เฉพาะโหมดทดลอง ใช้ดูหน้าสรุปผล)
   function seedDemo() {
-    const db = { late: [], checks: [] };
+    const db = { late: [], checks: [], students: dbLoad().students };
     const reasons = ['ตื่นสาย', 'รถเสีย', 'ฝนตก', 'ธุระที่บ้าน', '', '', 'รถโรงเรียนมาสาย'];
     let seed = 7;
     const rnd = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
@@ -136,11 +185,18 @@ App.api = (function () {
 
   return {
     isMock,
-    day: (date) => call('day', { date }),
+    day: async (date) => {
+      const data = await call('day', { date });
+      App.roster.setAdded(data.students);       // ทุกครั้งที่โหลดข้อมูลวัน จะได้รายชื่อล่าสุดด้วย
+      return data;
+    },
     range: (from, to) => call('range', { from, to }),
     save: (p) => call('save', p),
     adminDelete: (p) => call('adminDelete', p),
     checkPin: (pin) => call('checkPin', { pin }),
+    addStudent: (p) => call('addStudent', p),
+    updateStudent: (p) => call('updateStudent', p),
+    deleteStudent: (p) => call('deleteStudent', p),
     seedDemo, clearMock
   };
 })();

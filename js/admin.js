@@ -1,4 +1,5 @@
-// หน้าแอดมิน: ดูรายวันว่าห้องไหนเช็คแล้ว ใครมาสาย (แสดงเฉพาะคนมาสาย) และลบรายการที่ผิด
+// หน้าแอดมิน: ดูรายวันว่าห้องไหนเช็คแล้ว ใครมาสาย (แสดงเฉพาะคนมาสาย) ลบรายการที่ผิด
+// และแก้ไข/ลบรายชื่อนักเรียนที่เพิ่มเอง
 App.admin = (function () {
   const { h, clear, toast } = App.util;
   const U = App.util;
@@ -17,7 +18,7 @@ App.admin = (function () {
   // ---------- ใส่รหัส ----------
   function renderGate(msg) {
     const el = clear(root());
-    const input = h('input', { type: 'password', id: 'pin', autocomplete: 'current-password', inputmode: 'numeric', 'aria-label': 'รหัสแอดมิน' });
+    const input = h('input', { type: 'password', id: 'pin', autocomplete: 'current-password', 'aria-label': 'รหัสแอดมิน' });
     const form = h('form', {
       class: 'gate',
       onsubmit: async (e) => {
@@ -102,7 +103,49 @@ App.admin = (function () {
         h('div', null, h('b', null, d.late.length), h('span', null, 'คนที่มาสาย'))),
       grid(checked, lateBy),
       missingBlock(missing),
-      lateList(d, lateBy));
+      lateList(d, lateBy),
+      addedList());
+  }
+
+  // ---------- รายชื่อที่เพิ่มเอง ----------
+  function addedList() {
+    const rows = App.roster.added().sort((a, b) => String(b.addedAt).localeCompare(String(a.addedAt)));
+    const sec = h('section', { class: 'late-list added-list' }, h('h3', null, `รายชื่อที่เพิ่มเอง (${rows.length} คน)`));
+    if (!rows.length) {
+      sec.append(h('p', { class: 'empty' }, 'ยังไม่มีการเพิ่มรายชื่อ'));
+      return sec;
+    }
+    sec.append(h('div', { class: 'rcard' }, h('ul', null, rows.map((s) => {
+      const dupNo = App.roster.get(s.level, s.room).some((o) => o.sid !== s.sid && o.no === s.no);
+      const when = String(s.addedAt || '');
+      return h('li', null,
+        h('span', { class: 'no' }, s.no),
+        h('span', { class: 'nm' }, s.name, dupNo ? h('small', { class: 'badge warn' }, 'เลขที่ซ้ำ') : null),
+        h('span', { class: 'meta' }, `ม.${s.level}/${s.room} · เพิ่มโดย ${s.addedBy || '—'}`
+          + (when.length >= 10 ? ` · ${U.fmtShort(when.slice(0, 10))} ${U.hmFromIso(when)} น.` : '')),
+        h('span', { class: 'ops' },
+          h('button', { type: 'button', class: 'btn small', 'aria-label': `แก้ไข ${s.name}`, onclick: () => editStudent(s) }, 'แก้ไข'),
+          h('button', { type: 'button', class: 'btn small danger', 'aria-label': `ลบรายชื่อ ${s.name}`, onclick: () => removeStudent(s) }, 'ลบ')));
+    }))));
+    return sec;
+  }
+
+  function editStudent(s) {
+    App.add.openDialog('แก้ไขรายชื่อ', {
+      student: s, pin: U.store.sget(PIN_KEY),
+      onSaved: () => { toast('แก้ไขรายชื่อแล้ว'); load(); }
+    });
+  }
+
+  async function removeStudent(s) {
+    if (!confirm(`ลบ ${s.name} (ม.${s.level}/${s.room}) ออกจากรายชื่อใช่ไหม?
+ประวัติมาสายที่บันทึกไว้แล้วจะยังอยู่`)) return;
+    try {
+      await App.api.deleteStudent({ pin: U.store.sget(PIN_KEY), sid: s.sid });
+      App.roster.remove(s.sid);
+      toast('ลบรายชื่อแล้ว');
+      load();
+    } catch (e) { toast(e.message, 'error'); }
   }
 
   // แผนผัง 6 ชั้น × 12 ห้อง

@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/style.css?v=2">
 </head>
 <body>
   <header class="top">
@@ -21,6 +21,7 @@
       <div class="wrap">
         <a href="#check" data-view="check">เช็คชื่อ</a>
         <a href="#summary" data-view="summary">สรุปผล</a>
+        <a href="#add" data-view="add">เพิ่มนักเรียน</a>
         <a href="#admin" data-view="admin">แอดมิน</a>
       </div>
     </nav>
@@ -31,6 +32,7 @@
   <main class="wrap">
     <section id="view-check" aria-live="polite"></section>
     <section id="view-summary" hidden></section>
+    <section id="view-add" hidden></section>
     <section id="view-admin" hidden></section>
   </main>
 
@@ -38,11 +40,12 @@
 
   <script src="js/config.js"></script>
   <script src="js/students.js"></script>
-  <script src="js/util.js"></script>
-  <script src="js/api.js"></script>
-  <script src="js/check.js"></script>
-  <script src="js/summary.js"></script>
-  <script src="js/admin.js"></script>
-  <script src="js/main.js"></script>
+  <script src="js/util.js?v=2"></script>
+  <script src="js/api.js?v=2"></script>
+  <script src="js/add.js?v=2"></script>
+  <script src="js/check.js?v=2"></script>
+  <script src="js/summary.js?v=2"></script>
+  <script src="js/admin.js?v=2"></script>
+  <script src="js/main.js?v=2"></script>
 </body>
 </html>

@@ -108,17 +108,41 @@ App.util = (function () {
   };
 })();
 
-// ===== รายชื่อนักเรียนรายห้อง (จาก students.js) =====
+// ===== รายชื่อนักเรียนรายห้อง (students.js + รายชื่อที่เพิ่มเองจาก Google Sheet) =====
 App.roster = (function () {
-  const byRoom = new Map();
-  (window.STUDENTS || []).forEach(([level, room, no, sid, name]) => {
-    const key = `${level}-${room}`;
-    if (!byRoom.has(key)) byRoom.set(key, []);
-    byRoom.get(key).push({ level, room, no, sid, name });
-  });
-  byRoom.forEach((list) => list.sort((a, b) => a.no - b.no));
+  const base = (window.STUDENTS || []).map(([level, room, no, sid, name]) => ({ level, room, no, sid, name }));
+  let added = [];
+  let byRoom = new Map();
+
+  function rebuild() {
+    byRoom = new Map();
+    base.concat(added).forEach((s) => {
+      const key = `${s.level}-${s.room}`;
+      if (!byRoom.has(key)) byRoom.set(key, []);
+      byRoom.get(key).push(s);
+    });
+    byRoom.forEach((list) => list.sort((a, b) => a.no - b.no));
+  }
+  const mark = (a) => Object.assign({}, a, { added: true });
+  rebuild();
+
   return {
     get(level, room) { return byRoom.get(`${level}-${room}`) || []; },
-    total() { return (window.STUDENTS || []).length; }
+    all() { return base.concat(added); },
+    added() { return added.slice(); },
+    setAdded(list) {
+      if (!Array.isArray(list)) return;          // Code.gs รุ่นเก่ายังไม่ส่งมา
+      added = list.map(mark);
+      rebuild();
+    },
+    upsert(student) {
+      added = added.filter((a) => a.sid !== student.sid).concat(mark(student));
+      rebuild();
+    },
+    remove(sid) {
+      added = added.filter((a) => a.sid !== sid);
+      rebuild();
+    },
+    total() { return base.length + added.length; }
   };
 })();

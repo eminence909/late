@@ -7,16 +7,22 @@
  * ชีตที่สคริปต์สร้างให้อัตโนมัติ:
  *   Late   = นักเรียนที่มาสาย 1 แถวต่อ 1 คนต่อ 1 วัน
  *   Checks = บันทึกว่า "ห้องนี้เช็คแล้ว" (มีไว้แยกห้องที่ไม่มีใครสาย ออกจากห้องที่ยังไม่ได้เช็ค)
+ *   Added  = นักเรียนที่เพิ่มเองจากหน้าเว็บ (ชื่อที่ขาดหายจาก students.js)
  */
 
 // ===== ตั้งค่า =====
-const ADMIN_PIN = '1234';      // เปลี่ยนก่อนใช้งานจริง
+const PIN_PLACEHOLDER = 'ใส่รหัสแอดมินตรงนี้';
+const ADMIN_PIN = 'ใส่รหัสแอดมินตรงนี้';   // ต้องเปลี่ยนก่อน Deploy ไม่อย่างนั้นหน้าแอดมินจะใช้ไม่ได้
 const TZ = 'Asia/Bangkok';
 
 const SHEET_LATE = 'Late';
 const SHEET_CHECKS = 'Checks';
+const SHEET_ADDED = 'Added';
 const LATE_HEADERS = ['date', 'level', 'room', 'no', 'sid', 'name', 'time', 'reason', 'checker', 'savedAt'];
 const CHECK_HEADERS = ['date', 'level', 'room', 'checker', 'savedAt'];
+const ADDED_HEADERS = ['sid', 'level', 'room', 'no', 'name', 'prefix', 'first', 'last', 'addedBy', 'addedAt'];
+const PREFIXES = ['เด็กชาย', 'เด็กหญิง', 'นาย', 'นางสาว'];
+const MAX_ADDED = 600;
 
 // ===== จุดรับคำขอ =====
 function doPost(e) {
@@ -31,7 +37,7 @@ function doPost(e) {
 }
 
 function doGet() {
-  return ContentService.createTextOutput('ระบบเช็คนักเรียนมาสายทำงานปกติ');
+  return ContentService.createTextOutput('ระบบเช็คนักเรียนมาสายทำงานปกติ (รุ่น 2)');
 }
 
 function route_(req) {
@@ -40,7 +46,10 @@ function route_(req) {
     case 'range': return actionRange_(req);
     case 'save': return withLock_(function () { return actionSave_(req); });
     case 'adminDelete': return withLock_(function () { return actionAdminDelete_(req); });
-    case 'checkPin': return { valid: String(req.pin) === ADMIN_PIN };
+    case 'checkPin': needPinSet_(); return { valid: String(req.pin) === ADMIN_PIN };
+    case 'addStudent': return withLock_(function () { return actionAddStudent_(req); });
+    case 'updateStudent': return withLock_(function () { return actionUpdateStudent_(req); });
+    case 'deleteStudent': return withLock_(function () { return actionDeleteStudent_(req); });
     default: throw new Error('ไม่รู้จักคำสั่ง: ' + req.action);
   }
 }
@@ -50,7 +59,8 @@ function actionDay_(req) {
   const date = needDate_(req.date);
   return {
     late: readRows_(SHEET_LATE, LATE_HEADERS).filter(function (r) { return r.date === date; }),
-    checks: readRows_(SHEET_CHECKS, CHECK_HEADERS).filter(function (r) { return r.date === date; })
+    checks: readRows_(SHEET_CHECKS, CHECK_HEADERS).filter(function (r) { return r.date === date; }),
+    students: readAdded_()
   };
 }
 
@@ -66,7 +76,7 @@ function actionSave_(req) {
   if (date !== todayStr_()) throw new Error('แก้ไขได้เฉพาะรายการของวันนี้ (วันที่เปลี่ยนแล้ว ให้โหลดหน้าเว็บใหม่)');
   const level = Number(req.level), room = Number(req.room);
   if (!(level >= 1 && level <= 6 && room >= 1 && room <= 12)) throw new Error('ชั้นหรือห้องไม่ถูกต้อง');
-  const checker = String(req.checker || '').trim().slice(0, 60);
+  const checker = clean_(req.checker, 60);
   if (!checker) throw new Error('กรุณากรอกชื่อผู้เช็ค');
   const records = Array.isArray(req.records) ? req.records : [];
   if (records.length > 80) throw new Error('จำนวนรายการมากผิดปกติ');
@@ -79,8 +89,21 @@ function actionSave_(req) {
     if (!sid || seen[sid]) return;
     seen[sid] = true;
     const time = /^\d{2}:\d{2}$/.test(String(r.time || '')) ? String(r.time) : '';
-    lateRows.push([date, level, room, Number(r.no) || '', sid, String(r.name || '').slice(0, 100),
-      time, String(r.reason || '').slice(0, 200), checker, savedAt]);
+    lateRows.push([date, level, room, Number(r.no) || '', sid, clean_(r.name, 100),
+      time, clean_(r.reason, 200), checker, savedAt]);
+  });
+
+  // known = รายชื่อที่หน้าจอของผู้เช็คมองเห็น คนที่ไม่อยู่ในนี้ (เช่น เพิ่งถูกเพิ่มจากอีกเครื่อง) ต้องไม่ถูกลบ
+  // หน้าเว็บรุ่นเก่าไม่ส่ง known มา จึงเก็บรายการของนักเรียนที่เพิ่มเองไว้
+  const known = {};
+  const hasKnown = Array.isArray(req.known);
+  if (hasKnown) req.known.forEach(function (id) { known[String(id)] = true; });
+  const kept = readRows_(SHEET_LATE, LATE_HEADERS).filter(function (r) {
+    if (r.date !== date || r.level !== level || r.room !== room || seen[r.sid]) return false;
+    return hasKnown ? !known[r.sid] : r.sid.charAt(0) === 'X';
+  });
+  kept.forEach(function (r) {
+    lateRows.push(LATE_HEADERS.map(function (h) { return h === 'no' ? (r.no || '') : r[h]; }));
   });
 
   // แทนที่ข้อมูลเดิมของห้องนี้ในวันนี้ทั้งหมด (ทำให้บันทึกซ้ำ/แก้ไขได้โดยไม่เกิดแถวซ้ำ)
@@ -92,12 +115,114 @@ function actionSave_(req) {
 }
 
 function actionAdminDelete_(req) {
-  if (String(req.pin) !== ADMIN_PIN) throw new Error('รหัสแอดมินไม่ถูกต้อง');
+  needAdmin_(req.pin);
   const date = needDate_(req.date);
   const sid = String(req.sid || '');
   if (!sid) throw new Error('ไม่ระบุนักเรียน');
   const n = deleteRows_(SHEET_LATE, LATE_HEADERS, function (r) { return r.date === date && r.sid === sid; });
   return { deleted: n };
+}
+
+// ===== รายชื่อที่เพิ่มเอง =====
+function actionAddStudent_(req) {
+  const s = needStudent_(req);
+  const sid = String(req.sid || '');
+  if (!/^X[a-z0-9]{8,24}$/.test(sid)) throw new Error('รหัสรายการไม่ถูกต้อง ให้โหลดหน้าเว็บใหม่');
+  const checker = clean_(req.checker, 60);
+  if (!checker) throw new Error('กรุณากรอกชื่อผู้เพิ่ม');
+
+  const all = readAdded_();
+  const savedAt = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss");
+  // ส่งซ้ำด้วยรหัสเดิม (เน็ตหลุดแล้วกดใหม่) จะไม่สร้างชื่อซ้ำ
+  let student = all.filter(function (a) { return a.sid === sid; })[0];
+  if (!student) {
+    if (all.length >= MAX_ADDED) throw new Error('รายชื่อที่เพิ่มเองเต็มแล้ว ให้แอดมินตรวจสอบ');
+    const key = nameKey_(s.name);
+    if (!req.allowDuplicate && all.some(function (a) { return nameKey_(a.name) === key; })) {
+      throw new Error('มีคนเพิ่มชื่อนี้ไว้แล้ว ให้เปิดห้องใหม่เพื่อตรวจสอบ');
+    }
+    student = { sid: sid, level: s.level, room: s.room, no: s.no, name: s.name,
+      prefix: s.prefix, first: s.first, last: s.last, addedBy: checker, addedAt: savedAt };
+    appendRows_(SHEET_ADDED, ADDED_HEADERS, [ADDED_HEADERS.map(function (h) { return student[h]; })]);
+  }
+
+  const date = todayStr_();
+  if (req.late) {
+    const exists = readRows_(SHEET_LATE, LATE_HEADERS).some(function (r) { return r.date === date && r.sid === sid; });
+    if (!exists) {
+      appendRows_(SHEET_LATE, LATE_HEADERS, [[date, student.level, student.room, student.no, sid, student.name,
+        '', '', checker, savedAt]]);
+    }
+  }
+  return { student: student, late: !!req.late, date: date };
+}
+
+function actionUpdateStudent_(req) {
+  needAdmin_(req.pin);
+  const s = needStudent_(req);
+  const sid = String(req.sid || '');
+  const sh = getSheet_(SHEET_ADDED, ADDED_HEADERS);
+  const all = readAdded_();
+  let index = -1;
+  all.forEach(function (a, i) { if (a.sid === sid) index = i; });
+  if (index < 0) throw new Error('ไม่พบนักเรียนคนนี้ (อาจถูกลบไปแล้ว)');
+  const student = all[index];
+  ['level', 'room', 'no', 'name', 'prefix', 'first', 'last'].forEach(function (k) { student[k] = s[k]; });
+  sh.getRange(index + 2, 1, 1, ADDED_HEADERS.length).setNumberFormat('@')
+    .setValues([ADDED_HEADERS.map(function (h) { return student[h]; })]);
+
+  // แก้ประวัติมาสายของคนนี้ให้ตรงกัน (คอลัมน์ level, room, no, sid, name)
+  const late = getSheet_(SHEET_LATE, LATE_HEADERS);
+  readRows_(SHEET_LATE, LATE_HEADERS).forEach(function (r, i) {
+    if (r.sid !== sid) return;
+    late.getRange(i + 2, 2, 1, 5).setNumberFormat('@').setValues([[s.level, s.room, s.no, sid, s.name]]);
+  });
+  return { student: student };
+}
+
+function actionDeleteStudent_(req) {
+  needAdmin_(req.pin);
+  const sid = String(req.sid || '');
+  if (!sid) throw new Error('ไม่ระบุนักเรียน');
+  // ลบเฉพาะรายชื่อ ประวัติมาสายในชีต Late ยังเก็บไว้
+  return { deleted: deleteRows_(SHEET_ADDED, ADDED_HEADERS, function (r) { return r.sid === sid; }) };
+}
+
+function readAdded_() {
+  // ยังไม่เคยมีใครเพิ่มชื่อ = ยังไม่มีชีต (ไม่สร้างตอนอ่าน กันสองคำขอสร้างชนกัน)
+  if (!SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_ADDED)) return [];
+  return readRows_(SHEET_ADDED, ADDED_HEADERS);
+}
+
+function needStudent_(req) {
+  const level = Number(req.level), room = Number(req.room), no = Number(req.no);
+  if (!(level >= 1 && level <= 6 && room >= 1 && room <= 12) || level % 1 || room % 1) throw new Error('ชั้นหรือห้องไม่ถูกต้อง');
+  if (!(no >= 1 && no <= 99) || no % 1) throw new Error('เลขที่ต้องเป็นตัวเลข 1–99');
+  const prefix = String(req.prefix || '');
+  if (PREFIXES.indexOf(prefix) < 0) throw new Error('กรุณาเลือกคำนำหน้า');
+  const ok = /^[A-Za-z\u0E01-\u0E4E][A-Za-z\u0E01-\u0E4E .'-]{0,39}$/;
+  const first = String(req.first || '').trim().replace(/\s+/g, ' ');
+  const last = String(req.last || '').trim().replace(/\s+/g, ' ');
+  if (!ok.test(first) || !ok.test(last)) throw new Error('ชื่อและนามสกุลใช้ได้เฉพาะตัวอักษร');
+  return { level: level, room: room, no: no, prefix: prefix, first: first, last: last, name: prefix + first + ' ' + last };
+}
+
+function nameKey_(name) {
+  return String(name).replace(/^(เด็กชาย|เด็กหญิง|นางสาว|นาย|ด\.ช\.|ด\.ญ\.|น\.ส\.)/, '').replace(/\s+/g, '');
+}
+
+// ตัดเครื่องหมายขึ้นต้นสูตร กันข้อความที่พิมพ์เข้ามากลายเป็นสูตรในชีต
+function clean_(v, max) {
+  return String(v || '').trim().replace(/^[=+\s]+/, '').slice(0, max);
+}
+
+function needPinSet_() {
+  if (ADMIN_PIN === PIN_PLACEHOLDER) throw new Error('ยังไม่ได้ตั้งรหัสแอดมินใน Code.gs');
+}
+
+function needAdmin_(pin) {
+  needPinSet_();
+  if (String(pin) !== ADMIN_PIN) throw new Error('รหัสแอดมินไม่ถูกต้อง');
 }
 
 // ===== ตัวช่วยเกี่ยวกับชีต =====
@@ -157,6 +282,9 @@ function appendRows_(name, headers, rows) {
   if (!rows.length) return;
   const sh = getSheet_(name, headers);
   const start = sh.getLastRow() + 1;
+  // getRange เกินจำนวนแถวของชีตไม่ได้ ต้องเพิ่มแถวก่อน
+  const short = start + rows.length - 1 - sh.getMaxRows();
+  if (short > 0) sh.insertRowsAfter(sh.getMaxRows(), short + 200);
   const range = sh.getRange(start, 1, rows.length, headers.length);
   range.setNumberFormat('@');
   range.setValues(rows);

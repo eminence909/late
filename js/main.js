@@ -4,11 +4,13 @@
   const views = {
     check: { el: 'view-check', mod: () => App.check },
     summary: { el: 'view-summary', mod: () => App.summary },
+    add: { el: 'view-add', mod: () => App.add },
     admin: { el: 'view-admin', mod: () => App.admin }
   };
 
   function show(name) {
     if (!views[name]) name = 'check';
+    App.add.closeDialogs();
     Object.entries(views).forEach(([k, v]) => {
       document.getElementById(v.el).hidden = k !== name;
     });
